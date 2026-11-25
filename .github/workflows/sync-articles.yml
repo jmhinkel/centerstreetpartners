@@ -1,8 +1,13 @@
 name: Publish articles from Drive
 
 # Two ways to run:
-#   - "Run workflow" button on the Actions tab — use this to publish immediately
-#   - every 2 hours, as a safety net so a forgotten article still goes out
+#   - "Run workflow" button on the Actions tab — this is the normal way to
+#     publish, and takes about two minutes end to end
+#   - once a week, as a safety net so an article nobody pressed the button for
+#     still goes out
+#
+# Weekly rather than hourly because articles appear monthly, not continuously,
+# and every scheduled run that finds nothing is just noise on the Actions tab.
 #
 # What it does NOT do is build the site. It syncs Drive into content/ and commits
 # that. The commit is what Netlify builds, and it is also the compliance record of
@@ -10,7 +15,9 @@ name: Publish articles from Drive
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 */2 * * *'
+    # Mondays 13:00 UTC — 8am Eastern in winter, 9am in summer. GitHub cron has
+    # no timezone support, so this drifts an hour with daylight saving.
+    - cron: '0 13 * * 1'
 
 # Needed so the job can push the content/ commit back to main.
 permissions:
