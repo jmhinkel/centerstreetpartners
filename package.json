@@ -9,7 +9,8 @@
     "build:local": "node build/build.mjs --local",
     "build:local:reviewed": "node build/build.mjs --local --with-pending-copy",
     "sync": "node build/sync-only.mjs",
-    "extract-seed": "node build/extract-seed.mjs"
+    "extract-seed": "node build/extract-seed.mjs",
+    "test:names": "node build/test-parse.mjs"
   },
   "dependencies": {
     "googleapis": "^144.0.0",

@@ -36,19 +36,98 @@ const slugify = (s) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 80);
 
-/** "2026-04-10 #22 Some Title.docx" -> { date, issue, title } */
-export function parseFilename(name) {
-  let rest = name.replace(/\.(docx?|pdf)$/i, '').trim();
+const pad = (n) => String(n).padStart(2, '0');
+
+/**
+ * Pull a leading date off the front of a filename, in the forms people
+ * actually type. Returns null if the front of the string isn't a date.
+ */
+function takeDate(s) {
+  // 2026-04-10 / 2026_04_10 / 2026.04.10
+  let m = /^(\d{4})[-_.](\d{1,2})[-_.](\d{1,2})(?=\D|$)/.exec(s);
+  if (m) return { date: `${m[1]}-${pad(m[2])}-${pad(m[3])}`, rest: s.slice(m[0].length) };
+
+  // 2026-04 — month only, treated as the first of that month
+  m = /^(\d{4})[-_.](\d{1,2})(?=\D|$)/.exec(s);
+  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) {
+    return { date: `${m[1]}-${pad(m[2])}-01`, rest: s.slice(m[0].length) };
+  }
+
+  // 4-10-2026 / 04/10/26 — US order, which is what Brad will type
+  m = /^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2}|\d{4})(?=\D|$)/.exec(s);
+  if (m) {
+    const [mm, dd] = [Number(m[1]), Number(m[2])];
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      const yyyy = m[3].length === 2 ? `20${m[3]}` : m[3];
+      return { date: `${yyyy}-${pad(mm)}-${pad(dd)}`, rest: s.slice(m[0].length) };
+    }
+  }
+  return null;
+}
+
+/** Pull a leading issue number. Handles "#22", "No. 22", "Issue 22", "22 -". */
+function takeIssue(s) {
+  let m = /^(?:#|no\.?\s*|issue\s*|vol\.?\s*)(\d{1,3})(?=\D|$)/i.exec(s);
+  if (m) return { issue: Number(m[1]), rest: s.slice(m[0].length) };
+
+  // A bare leading number, but only when it cannot be a year — otherwise
+  // "2026 Outlook.docx" would file itself as issue 2026. The `$` matters:
+  // "Legacy Builders 14.docx" is nothing but a number once the category is
+  // stripped, and that is a perfectly normal way to name a back issue.
+  m = /^(\d{1,3})(?=\s*[-–—:.]|\s|$)/.exec(s);
+  if (m) {
+    const n = Number(m[1]);
+    if (n > 0 && n < 500) return { issue: n, rest: s.slice(m[0].length) };
+  }
+  return null;
+}
+
+const trimSeparators = (s) => s.replace(/^[\s\-–—_:.|]+/, '').replace(/[\s\-–—_:.|]+$/, '');
+
+/**
+ * Work out date, issue number and title from a filename.
+ *
+ * Deliberately forgiving, because the first real use of this is Brad dropping
+ * ~18 back issues in at once and nobody is going to rename them all to one
+ * canonical format first. Date and issue may appear in either order, in any of
+ * the spellings above, and a leading copy of the category name is dropped so
+ * "Legacy Builders #14 - Honest Money.docx" in Legacy Builders/ titles as
+ * "Honest Money" rather than repeating the category.
+ *
+ * Anything it cannot identify stays in the title, which is the safe failure:
+ * a slightly ugly headline is fixable, a wrong issue number is misleading.
+ */
+export function parseFilename(name, category = '') {
+  let rest = name
+    .replace(/\.(docx?|pdf)$/i, '')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Drop a leading repeat of the folder name, and the common abbreviation of it.
+  for (const prefix of [category, category.replace(/[^A-Z]/g, '')].filter((p) => p && p.length > 1)) {
+    const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    if (re.test(rest)) { rest = trimSeparators(rest.replace(re, '')); break; }
+  }
+
   let date = null;
   let issue = null;
 
-  const dateMatch = /^(\d{4}-\d{2}-\d{2})\s+/.exec(rest);
-  if (dateMatch) { date = dateMatch[1]; rest = rest.slice(dateMatch[0].length); }
+  // Either order, and either may be absent.
+  for (let i = 0; i < 2; i += 1) {
+    rest = trimSeparators(rest);
+    if (date === null) {
+      const d = takeDate(rest);
+      if (d) { date = d.date; rest = d.rest; continue; }
+    }
+    if (issue === null) {
+      const n = takeIssue(rest);
+      if (n) { issue = n.issue; rest = n.rest; continue; }
+    }
+    break;
+  }
 
-  const issueMatch = /^#(\d+)\s+/.exec(rest);
-  if (issueMatch) { issue = Number(issueMatch[1]); rest = rest.slice(issueMatch[0].length); }
-
-  return { date, issue, title: rest.trim() };
+  return { date, issue, title: trimSeparators(rest) };
 }
 
 function authorise() {
@@ -115,7 +194,13 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
         continue;
       }
 
-      const { date, issue, title } = parseFilename(file.name);
+      const parsed = parseFilename(file.name, category.name);
+      const { date, issue } = parsed;
+      // A file named only by its number ("Legacy Builders 14.docx") leaves no
+      // title behind. Skipping it would silently drop a back issue during a
+      // bulk import, so fall back to the name the site already shows for the
+      // stub issues. Easily corrected later by renaming the file in Drive.
+      const title = parsed.title || (issue !== null ? `${category.name} #${issue}` : '');
       const slug = slugify(title);
       if (!slug) { problems.push(`Skipped "${file.name}": could not derive a title`); continue; }
 
