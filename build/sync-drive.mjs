@@ -105,10 +105,15 @@ export function parseFilename(name, category = '') {
     .trim();
 
   // Drop a leading repeat of the folder name, and the common abbreviation of it.
-  for (const prefix of [category, category.replace(/[^A-Z]/g, '')].filter((p) => p && p.length > 1)) {
-    const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-    if (re.test(rest)) { rest = trimSeparators(rest.replace(re, '')); break; }
-  }
+  const dropCategory = (s) => {
+    for (const prefix of [category, category.replace(/[^A-Z]/g, '')].filter((p) => p && p.length > 1)) {
+      const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      if (re.test(s)) return trimSeparators(s.replace(re, ''));
+    }
+    return s;
+  };
+
+  rest = dropCategory(rest);
 
   let date = null;
   let issue = null;
@@ -126,6 +131,12 @@ export function parseFilename(name, category = '') {
     }
     break;
   }
+
+  // Again, because the category often sits AFTER the number rather than before
+  // it — Brad names his files "49_Legacy Builders - Back to the Future.docx",
+  // so stripping only at the start left every headline reading "Legacy
+  // Builders ..." next to a badge already saying Legacy Builders.
+  rest = dropCategory(trimSeparators(rest));
 
   return { date, issue, title: trimSeparators(rest) };
 }
@@ -216,9 +227,16 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
         continue;
       }
 
-      // First paragraph doubles as the listing summary unless one is already recorded.
-      const firstPara = /<p>([\s\S]*?)<\/p>/.exec(converted.html)?.[1] ?? '';
-      const summary = firstPara.replace(/<[^>]+>/g, '').trim().slice(0, 320);
+      // The listing teaser is the first paragraph with actual prose in it.
+      // Not simply the first <p>: these documents open with a masthead line
+      // ("Legacy Builders") and often a byline, so taking paragraph one gave
+      // every article on the site the same two-word summary.
+      const paragraphs = [...converted.html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+        .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+      const teaser = paragraphs.find(
+        (t) => t.length > 80 && !/^By\s/i.test(t) && t.toLowerCase() !== category.name.toLowerCase(),
+      );
+      const summary = (teaser ?? paragraphs.find((t) => t.length > 0) ?? '').slice(0, 320);
 
       const record = {
         slug,

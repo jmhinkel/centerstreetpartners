@@ -37,6 +37,26 @@ export async function loadArticles(contentDir) {
     const meta = JSON.parse(await readFile(metaPath, 'utf8'));
     const bodyPath = path.join(contentDir, d.name, 'body.html');
     meta.body = existsSync(bodyPath) ? await readFile(bodyPath, 'utf8') : '';
+
+    // The first image in the article becomes its thumbnail on the listing.
+    // Derived here rather than stored in article.json so it also works for the
+    // articles migrated out of the old hardcoded homepage, which were written
+    // before there was any such field.
+    const firstImg = /<img\b[^>]*\bsrc="([^"]+)"[^>]*>/i.exec(meta.body);
+    meta.heroImage = firstImg ? firstImg[1] : null;
+    const firstAlt = firstImg ? /\balt="([^"]*)"/i.exec(firstImg[0]) : null;
+    meta.heroAlt = firstAlt?.[1]?.trim() || '';
+
+    // A summary of a few words is usually a stray heading line that the
+    // converter mistook for the opening paragraph. Fall back to the first
+    // paragraph with real prose in it.
+    if (!meta.summary || meta.summary.trim().length < 60) {
+      const paras = [...meta.body.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+        .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+      const prose = paras.find((t) => t.length > 80 && !/^By\s/i.test(t));
+      if (prose) meta.summary = prose.slice(0, 320);
+    }
+
     articles.push(meta);
   }
 
@@ -70,18 +90,22 @@ ${categories.map((c) => `        <button type="button" class="article-filter" da
 
   const featuredCard = featured
     ? `
-      <a class="article-feature" href="/articles/${esc(featured.slug)}" data-category="${esc(featured.category)}">
+      <a class="article-feature${featured.heroImage ? ' has-shot' : ''}" href="/articles/${esc(featured.slug)}" data-category="${esc(featured.category)}">
         <span class="af-flag">Latest</span>
-        <div class="section-label">${esc(metaLine(featured))}</div>
-        <h3>${esc(featured.title)}</h3>
-        <p>${esc(featured.summary)}</p>
-        <span class="af-go">Read the article &rarr;</span>
+${featured.heroImage ? `        <span class="af-shot"><img src="${esc(featured.heroImage)}" alt="${esc(featured.heroAlt)}" loading="lazy"></span>` : ''}
+        <span class="af-text">
+          <span class="section-label">${esc(metaLine(featured))}</span>
+          <h3>${esc(featured.title)}</h3>
+          <p>${esc(featured.summary)}</p>
+          <span class="af-go">Read the article &rarr;</span>
+        </span>
       </a>`
     : '';
 
   const rows = rest.map((a) => `
         <a class="article-row" href="/articles/${esc(a.slug)}" data-category="${esc(a.category)}">
           <span class="ar-meta">${esc(metaLine(a))}</span>
+${a.heroImage ? `          <span class="ar-shot"><img src="${esc(a.heroImage)}" alt="${esc(a.heroAlt)}" loading="lazy"></span>` : '          <span class="ar-shot is-blank" aria-hidden="true"></span>'}
           <span class="ar-body">
             <span class="ar-title">${esc(a.title)}</span>
             <span class="ar-summary">${esc(a.summary)}</span>
@@ -151,6 +175,32 @@ const ARTICLES_CSS = `
   .article-filter:hover { border-color: var(--gold); color: var(--gold); }
   .article-filter.is-active { background: var(--deep); border-color: var(--deep); color: #fff; }
   .af-count { font-size: 0.62rem; opacity: 0.6; }
+
+  /* The category filter sets .hidden on rows it wants gone. The browser's own
+     [hidden] rule is display:none, but an author rule like the display:flex
+     below outranks it, so the rows stayed visible and the filter looked dead.
+     Say it explicitly instead of relying on the user-agent stylesheet. */
+  .article-row[hidden], .article-feature[hidden] { display: none !important; }
+
+  /* ── listing thumbnails ── */
+  /* Image column first, because .af-shot precedes .af-text in the markup.
+     The text needs the wide track — at 15rem it wrapped the headline to four lines. */
+  .article-feature.has-shot { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 2rem; align-items: center; }
+  .af-shot { display: block; overflow: hidden; border-radius: 2px; background: var(--cream); }
+  .af-shot img { display: block; width: 100%; height: 11rem; object-fit: cover; }
+  .af-text { display: block; min-width: 0; }
+
+  .ar-shot { flex: 0 0 5.5rem; height: 3.75rem; overflow: hidden; border-radius: 2px; background: var(--cream); align-self: center; }
+  .ar-shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  /* Keeps every title on the same left edge whether or not it has a picture. */
+  .ar-shot.is-blank { background: transparent; }
+
+  @media (max-width: 700px) {
+    .article-feature.has-shot { grid-template-columns: 1fr; gap: 1.25rem; }
+    .af-shot { order: -1; }
+    .af-shot img { max-height: 11rem; }
+    .ar-shot { display: none; }
+  }
 
   .article-list { margin-top: 1.5rem; border-top: 1px solid var(--border); }
   .article-row {

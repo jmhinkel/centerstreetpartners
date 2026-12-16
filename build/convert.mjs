@@ -46,8 +46,16 @@ const clean = (html) =>
       }),
       img: (tag, attrs) => ({ tagName: 'img', attribs: { ...attrs, loading: 'lazy' } }),
     },
-    // Docs exports are full of empty spacer paragraphs
-    exclusiveFilter: (f) => ['p', 'span', 'div'].includes(f.tag) && !f.text.trim() && !/<img/i.test(f.tag),
+    // Word and Docs exports are full of empty spacer paragraphs, so drop any
+    // p/span/div with no text. The mediaChildren check is what keeps images:
+    // every image arrives as <p><img></p>, which has no text of its own, so
+    // without it the paragraph — and the image inside it — is deleted.
+    //
+    // This previously tested `/<img/i.test(f.tag)`, but f.tag is the tag NAME
+    // ("p"), not markup, so it was always false and every image in every
+    // article was silently thrown away after being written to disk.
+    exclusiveFilter: (f) =>
+      ['p', 'span', 'div'].includes(f.tag) && !f.text.trim() && !f.mediaChildren.length,
   });
 
 /**

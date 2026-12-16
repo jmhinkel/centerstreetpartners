@@ -6,6 +6,12 @@ const cases = [
   ['2026-04-10 #22 Why Finance Is Just As Important.docx', 'Legacy Builders', '2026-04-10', 22, 'Why Finance Is Just As Important'],
   ['Wars and Rumors of Wars.docx', 'Gold Report', null, null, 'Wars and Rumors of Wars'],
 
+  // Brad's actual naming: issue number first, THEN the category.
+  ['49_Legacy Builders - Back to the Future.docx', 'Legacy Builders', null, 49, 'Back to the Future'],
+  ['40_Legacy Builders Ron Paul Was Right!.docx', 'Legacy Builders', null, 40, 'Ron Paul Was Right!'],
+  ['35_Legacy Builders The Fundamentals Driving Gold in 2026.docx', 'Legacy Builders', null, 35, 'The Fundamentals Driving Gold in 2026'],
+  ['30_Legacy Builders When to Start Social Security.docx', 'Legacy Builders', null, 30, 'When to Start Social Security'],
+
   // what Brad's back catalogue probably looks like
   ['Legacy Builders 14.docx', 'Legacy Builders', null, 14, ''],
   ['Legacy Builders #14 - Honest Money.docx', 'Legacy Builders', null, 14, 'Honest Money'],
