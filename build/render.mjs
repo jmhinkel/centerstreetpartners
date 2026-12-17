@@ -537,12 +537,19 @@ export async function render({ root, contentDir, distDir }) {
   await collect(distDir);
   const allText = pages.join('\n');
 
-  const assetDir = path.join(distDir, 'assets');
   let pruned = 0;
-  if (existsSync(assetDir)) {
-    for (const name of await readdir(assetDir)) {
-      if (!allText.includes(`/assets/${name}`)) {
-        await rm(path.join(assetDir, name));
+  // Article images are pruned here as well as in the sync, because a renamed
+  // article leaves its old pictures in the repo and they would otherwise be
+  // deployed forever. Keeping it at the dist stage means the deployed site is
+  // correct even when the committed folder has not caught up yet.
+  for (const [dir, prefix] of [
+    [path.join(distDir, 'assets'), '/assets'],
+    [path.join(distDir, 'articles', 'images'), '/articles/images'],
+  ]) {
+    if (!existsSync(dir)) continue;
+    for (const name of await readdir(dir)) {
+      if (!allText.includes(`${prefix}/${name}`)) {
+        await rm(path.join(dir, name));
         pruned += 1;
       }
     }

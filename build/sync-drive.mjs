@@ -288,6 +288,25 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
   }
   removed.forEach((slug) => console.log(`  retired  ${slug} (no longer in Drive/Published)`));
 
+  // Images are named "<slug>-<hash>.<ext>", so a retired or renamed article
+  // leaves its pictures behind. Renaming four articles orphaned 16 files and
+  // nearly 3 MB, all of it still being committed and deployed. Anything whose
+  // name does not belong to a surviving article goes.
+  //
+  // Scoped to articles that still exist rather than to the ones just removed,
+  // so it also clears up after earlier runs that predate this.
+  const slugs = [...live, ...(await readdir(contentDir, { withFileTypes: true }))
+    .filter((e) => e.isDirectory() && existsSync(path.join(contentDir, e.name, 'article.json')))
+    .map((e) => e.name)];
+  const orphans = [];
+  for (const file of await readdir(imageDir)) {
+    if (!slugs.some((s) => file.startsWith(`${s}-`))) {
+      await rm(path.join(imageDir, file), { force: true });
+      orphans.push(file);
+    }
+  }
+  if (orphans.length) console.log(`  removed ${orphans.length} orphaned image(s)`);
+
   problems.forEach((p) => console.warn(`  ! ${p}`));
-  return { synced: seen, removed, problems };
+  return { synced: seen, removed, orphans, problems };
 }
