@@ -70,15 +70,75 @@ export async function convertDocument(buffer, kind, { slug, imageDir, imagePubli
   throw new Error(`Unsupported document type: ${kind}`);
 }
 
+/** Widest the article column ever renders an image, doubled for retina. */
+const FULL_WIDTH = 1400;
+/** Listing cards show the image at 16rem at most, so 480 covers it at ~2x. */
+const THUMB_WIDTH = 480;
+
+// Loaded on demand: only the Drive sync needs it. Netlify builds from committed
+// content and never calls this, so a sharp problem cannot take the site down.
+let sharpModule;
+async function getSharp() {
+  if (sharpModule === undefined) {
+    try { sharpModule = (await import('sharp')).default; }
+    catch { sharpModule = null; }
+  }
+  return sharpModule;
+}
+
+/**
+ * Writes an image at a sane size plus a small thumbnail for the listing cards.
+ *
+ * Images arrive straight out of Word at whatever resolution was pasted in —
+ * half a megabyte was normal — and were being served full size into a 5.5rem
+ * box on the homepage.
+ *
+ * If sharp is unavailable the original bytes are written unchanged and no
+ * thumbnail is produced; the page still works, it is just heavier, and the
+ * caller reports it as a warning rather than failing the sync.
+ */
+async function writeImage(bytes, imageDir, base, ext, { wantThumb }) {
+  const name = `${base}.${ext}`;
+  const target = path.join(imageDir, name);
+  const sharp = await getSharp();
+
+  if (!sharp) {
+    await writeFile(target, bytes);
+    return { name, thumb: null, note: 'sharp unavailable — image stored at original size' };
+  }
+
+  const pipeline = (max) =>
+    sharp(bytes).rotate().resize({ width: max, withoutEnlargement: true });
+  // Keep PNG for PNG sources: these are mostly charts and screenshots, where
+  // JPEG artefacts around text are obvious.
+  const encode = (p) => (ext === 'png' ? p.png({ compressionLevel: 9, palette: true }) : p.jpeg({ quality: 82, mozjpeg: true }));
+
+  // Re-encoding pays off even when the image is already narrower than the cap:
+  // Word stores these at very low compression, so a 476 KB source came out at
+  // 204 KB without losing a pixel of width.
+  await encode(pipeline(FULL_WIDTH)).toFile(target);
+
+  // Only the first image of an article is ever used as its card thumbnail, so
+  // there is no point generating one for every figure in the document.
+  if (!wantThumb) return { name, thumb: null, note: null };
+
+  const thumbName = `${base}-thumb.${ext}`;
+  await encode(pipeline(THUMB_WIDTH)).toFile(path.join(imageDir, thumbName));
+  return { name, thumb: thumbName, note: null };
+}
+
 async function convertDocx(buffer, { slug, imageDir, imagePublicPath }) {
   let imageCount = 0;
+  const imageNotes = [];
 
   const convertImage = mammoth.images.imgElement(async (image) => {
     const bytes = await image.read();
     const ext = (image.contentType || 'image/png').split('/')[1].replace('jpeg', 'jpg').replace('+xml', '');
     const hash = crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 8);
-    const name = `${slug}-${hash}.${ext}`;
-    await writeFile(path.join(imageDir, name), bytes);
+    const { name, note } = await writeImage(bytes, imageDir, `${slug}-${hash}`, ext, {
+      wantThumb: imageCount === 0,
+    });
+    if (note && !imageNotes.includes(note)) imageNotes.push(note);
     imageCount += 1;
     return { src: `${imagePublicPath}/${name}`, alt: image.altText || '' };
   });
@@ -90,7 +150,10 @@ async function convertDocx(buffer, { slug, imageDir, imagePublicPath }) {
 
   return {
     html: clean(result.value),
-    warnings: result.messages.filter((m) => m.type === 'warning').map((m) => m.message),
+    warnings: [
+      ...result.messages.filter((m) => m.type === 'warning').map((m) => m.message),
+      ...imageNotes,
+    ],
     images: imageCount,
     needsReview: false,
   };

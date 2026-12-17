@@ -26,7 +26,7 @@ const prettyDate = (iso) => {
 const metaLine = (a) =>
   [a.category, prettyDate(a.date), a.issue ? `#${a.issue}` : null].filter(Boolean).join(' · ');
 
-export async function loadArticles(contentDir) {
+export async function loadArticles(contentDir, imageDir = null) {
   if (!existsSync(contentDir)) return [];
   const dirs = (await readdir(contentDir, { withFileTypes: true })).filter((d) => d.isDirectory());
 
@@ -46,6 +46,18 @@ export async function loadArticles(contentDir) {
     meta.heroImage = firstImg ? firstImg[1] : null;
     const firstAlt = firstImg ? /\balt="([^"]*)"/i.exec(firstImg[0]) : null;
     meta.heroAlt = firstAlt?.[1]?.trim() || '';
+
+    // Prefer the small copy the sync writes alongside each image. Articles
+    // synced before thumbnails existed have none, so fall back to the full
+    // image rather than linking something that isn't there.
+    if (meta.heroImage && imageDir) {
+      const thumbUrl = meta.heroImage.replace(/(\.[a-z0-9]+)$/i, '-thumb$1');
+      meta.heroThumb = existsSync(path.join(imageDir, path.basename(thumbUrl)))
+        ? thumbUrl
+        : meta.heroImage;
+    } else {
+      meta.heroThumb = meta.heroImage;
+    }
 
     // A summary of a few words is usually a stray heading line that the
     // converter mistook for the opening paragraph. Fall back to the first
@@ -92,7 +104,7 @@ ${categories.map((c) => `        <button type="button" class="article-filter" da
     ? `
       <a class="article-feature${featured.heroImage ? ' has-shot' : ''}" href="/articles/${esc(featured.slug)}" data-category="${esc(featured.category)}">
         <span class="af-flag">Latest</span>
-${featured.heroImage ? `        <span class="af-shot"><img src="${esc(featured.heroImage)}" alt="${esc(featured.heroAlt)}" loading="lazy"></span>` : ''}
+${featured.heroImage ? `        <span class="af-shot"><img src="${esc(featured.heroThumb)}" alt="${esc(featured.heroAlt)}" width="640" loading="lazy" decoding="async"></span>` : ''}
         <span class="af-text">
           <span class="section-label">${esc(metaLine(featured))}</span>
           <h3>${esc(featured.title)}</h3>
@@ -105,7 +117,7 @@ ${featured.heroImage ? `        <span class="af-shot"><img src="${esc(featured.h
   const rows = rest.map((a) => `
         <a class="article-row" href="/articles/${esc(a.slug)}" data-category="${esc(a.category)}">
           <span class="ar-meta">${esc(metaLine(a))}</span>
-${a.heroImage ? `          <span class="ar-shot"><img src="${esc(a.heroImage)}" alt="${esc(a.heroAlt)}" loading="lazy"></span>` : '          <span class="ar-shot is-blank" aria-hidden="true"></span>'}
+${a.heroImage ? `          <span class="ar-shot"><img src="${esc(a.heroThumb)}" alt="${esc(a.heroAlt)}" width="640" loading="lazy" decoding="async"></span>` : '          <span class="ar-shot is-blank" aria-hidden="true"></span>'}
           <span class="ar-body">
             <span class="ar-title">${esc(a.title)}</span>
             <span class="ar-summary">${esc(a.summary)}</span>
@@ -399,7 +411,7 @@ function applyPendingPolicy(html) {
 export async function render({ root, contentDir, distDir }) {
   const siteDir = path.join(root, 'site');
   const raw = applyPendingPolicy(await readFile(path.join(siteDir, 'index.source.html'), 'utf8'));
-  const articles = await loadArticles(contentDir);
+  const articles = await loadArticles(contentDir, path.join(root, 'site', 'articles', 'images'));
 
   await rm(distDir, { recursive: true, force: true });
   await mkdir(path.join(distDir, 'articles'), { recursive: true });
