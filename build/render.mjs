@@ -295,14 +295,37 @@ function articlePage({ shell, article, all }) {
   const prev = all[idx - 1];
   const next = all[idx + 1];
 
+  const url = `https://cspwired.com/articles/${article.slug}`;
+  // Each article's own opening image, so a shared link shows the article
+  // rather than the same firm logo eight times over. Falls back to the site
+  // card for articles with no picture.
+  const shareImage = article.heroImage
+    ? `https://cspwired.com${article.heroImage}`
+    : 'https://cspwired.com/og-image.jpg';
+
   $('title').text(`${article.title} | Center Street Partners`);
   $('meta[name="description"]').attr('content', article.summary.slice(0, 300));
   $('meta[property="og:title"]').attr('content', article.title);
   $('meta[property="og:description"]').attr('content', article.summary.slice(0, 300));
-  $('meta[property="og:url"]').attr('content', `https://cspwired.com/articles/${article.slug}`);
+  $('meta[property="og:url"]').attr('content', url);
+  $('meta[property="og:image"]').attr('content', shareImage);
   $('meta[name="twitter:title"]').attr('content', article.title);
   $('meta[name="twitter:description"]').attr('content', article.summary.slice(0, 300));
-  $('link[rel="canonical"]').attr('href', `https://cspwired.com/articles/${article.slug}`);
+  $('meta[name="twitter:image"]').attr('content', shareImage);
+  $('link[rel="canonical"]').attr('href', url);
+
+  // Dates let search results show how current a piece is. Appended rather than
+  // set, because the shell these pages are built from has no article tags.
+  const published = article.date ? `${article.date}T09:00:00-05:00` : null;
+  const modified = article.driveModified || published;
+  $('meta[property="og:type"]').attr('content', 'article');
+  const extraMeta = [
+    published ? `<meta property="article:published_time" content="${published}">` : '',
+    modified ? `<meta property="article:modified_time" content="${modified}">` : '',
+    `<meta property="article:section" content="${esc(article.category)}">`,
+    `<meta property="article:author" content="${esc(article.author)}">`,
+  ].filter(Boolean).join('\n');
+  $('head').append(extraMeta);
 
   // The homepage's local-business schema does not describe an article.
   $('script[type="application/ld+json"]').first().replaceWith(
@@ -310,11 +333,20 @@ function articlePage({ shell, article, all }) {
       '@context': 'https://schema.org',
       '@type': 'Article',
       headline: article.title,
-      datePublished: article.date || undefined,
+      // Google wants the image on the Article itself, not only in the page's
+      // social tags, for an article to be eligible for rich results.
+      image: article.heroImage ? [`https://cspwired.com${article.heroImage}`] : undefined,
+      datePublished: published || undefined,
+      dateModified: modified || undefined,
+      articleSection: article.category,
       author: { '@type': 'Person', name: article.author },
-      publisher: { '@type': 'Organization', name: 'Center Street Partners' },
+      publisher: {
+        '@type': 'Organization',
+        name: 'Center Street Partners',
+        logo: { '@type': 'ImageObject', url: 'https://cspwired.com/og-image.jpg' },
+      },
       description: article.summary,
-      mainEntityOfPage: `https://cspwired.com/articles/${article.slug}`,
+      mainEntityOfPage: url,
     })}</script>`
   );
 
