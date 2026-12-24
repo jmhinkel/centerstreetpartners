@@ -59,6 +59,16 @@ export async function loadArticles(contentDir, imageDir = null) {
       meta.heroThumb = meta.heroImage;
     }
 
+    // Summaries are stored cut to a fixed length, which lands mid-word often
+    // enough to be noticeable — a card read "...for precious metals investors,
+    // the implica". Back up to the last whole word and mark the cut.
+    const tidy = (s) => {
+      const t = (s || '').trim();
+      if (!t || /[.!?"'\u2019\u201d]$/.test(t)) return t;
+      const cut = t.slice(0, t.lastIndexOf(' '));
+      return (cut || t).replace(/[,;:\u2014-]$/, '') + '\u2026';
+    };
+
     // A summary of a few words is usually a stray heading line that the
     // converter mistook for the opening paragraph. Fall back to the first
     // paragraph with real prose in it.
@@ -68,6 +78,7 @@ export async function loadArticles(contentDir, imageDir = null) {
       const prose = paras.find((t) => t.length > 80 && !/^By\s/i.test(t));
       if (prose) meta.summary = prose.slice(0, 320);
     }
+    meta.summary = tidy(meta.summary);
 
     articles.push(meta);
   }
@@ -82,11 +93,100 @@ export async function loadArticles(contentDir, imageDir = null) {
   return articles;
 }
 
+/**
+ * Promotes a different article into the feature card on each visit.
+ *
+ * Deliberately inline and placed immediately after the card: it runs while the
+ * parser is still inside the articles section, so the swap happens before that
+ * region paints. Doing this on DOMContentLoaded instead would show the default
+ * article, then visibly replace it — a flash and a layout shift on the largest
+ * element of the section.
+ *
+ * The page is static and identical for everyone, so the variation has to come
+ * from the browser. Recently shown slugs are kept in localStorage so somebody
+ * who comes back — which is most of this audience, since the articles go out
+ * by email to the same list — meets something they have not seen rather than
+ * the same hero every time.
+ *
+ * Everything here is best-effort. Without JavaScript, or with storage blocked,
+ * the server-rendered newest article stands and the page is correct.
+ */
+const ROTATE_JS = `
+(function () {
+  var card = document.querySelector('.article-feature');
+  var blob = document.getElementById('csp-rotation');
+  if (!card || !blob) return;
+
+  var items;
+  try { items = JSON.parse(blob.textContent); } catch (e) { return; }
+  if (!items || items.length < 2) return;
+
+  // Captured before the swap overwrites it: this is the row that has to come
+  // back into the list when a different article takes the card.
+  var defaultSlug = card.getAttribute('data-slug');
+
+  var KEY = 'csp-featured-seen';
+  var seen = [];
+  try { seen = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { seen = []; }
+
+  var pool = items.filter(function (a) { return seen.indexOf(a.slug) === -1; });
+  if (!pool.length) { pool = items; seen = []; }
+  var pick = pool[Math.floor(Math.random() * pool.length)];
+
+  try {
+    seen.push(pick.slug);
+    localStorage.setItem(KEY, JSON.stringify(seen.slice(-(items.length - 1))));
+  } catch (e) {}
+
+  if (pick.slug === card.getAttribute('data-slug')) return;
+
+  card.setAttribute('href', '/articles/' + pick.slug);
+  card.setAttribute('data-category', pick.cat);
+  card.setAttribute('data-slug', pick.slug);
+
+  var set = function (sel, text) {
+    var el = card.querySelector(sel);
+    if (el) el.textContent = text;
+  };
+  // "Latest" is only true of the newest article; saying it of an older one
+  // would be a small lie on the most prominent card on the page.
+  set('.af-flag', pick.latest ? 'Latest' : 'From the archive');
+  set('.section-label', pick.meta);
+  set('h3', pick.title);
+  set('.af-text p', pick.summary);
+
+  var shot = card.querySelector('.af-shot');
+  var img = shot && shot.querySelector('img');
+  if (pick.img && img) {
+    img.setAttribute('src', pick.img);
+    img.setAttribute('alt', pick.alt);
+    card.classList.add('has-shot');
+    shot.hidden = false;
+  } else if (shot) {
+    card.classList.remove('has-shot');
+    shot.hidden = true;
+    // Drop the source too, so nothing stale can be shown or fetched.
+    if (img) { img.removeAttribute('src'); img.setAttribute('alt', ''); }
+  }
+
+  // Keep the list below honest: reveal the article we demoted, hide the one
+  // we promoted. This runs mid-parse, so those rows do not exist yet and
+  // cannot be touched directly — a stylesheet reaches them anyway, and keeps
+  // the list correct from its very first paint. The filter script reconciles
+  // the attributes once the DOM is complete and drops this rule.
+  var css = document.createElement('style');
+  css.id = 'csp-rot';
+  css.textContent =
+    '.article-row[data-slug="' + pick.slug + '"]{display:none!important}' +
+    '.article-row[data-slug="' + defaultSlug + '"]{display:flex!important}';
+  document.head.appendChild(css);
+  window.__cspRotated = pick.slug;
+})();`;
+
 function articlesSection(articles) {
   const readable = articles.filter((a) => a.status !== 'stub' && a.body.trim());
   const stubs = articles.filter((a) => a.status === 'stub' || !a.body.trim());
   const featured = readable.find((a) => a.featured) ?? readable[0];
-  const rest = readable.filter((a) => a !== featured);
 
   const present = CATEGORY_ORDER.filter((c) => readable.some((a) => a.category === c));
   const extra = [...new Set(readable.map((a) => a.category))].filter((c) => !CATEGORY_ORDER.includes(c));
@@ -102,9 +202,14 @@ ${categories.map((c) => `        <button type="button" class="article-filter" da
 
   const featuredCard = featured
     ? `
-      <a class="article-feature${featured.heroImage ? ' has-shot' : ''}" href="/articles/${esc(featured.slug)}" data-category="${esc(featured.category)}">
-        <span class="af-flag">Latest</span>
-${featured.heroImage ? `        <span class="af-shot"><img src="${esc(featured.heroThumb)}" alt="${esc(featured.heroAlt)}" width="640" loading="lazy" decoding="async"></span>` : ''}
+      <a class="article-feature${featured.heroImage ? ' has-shot' : ''}" href="/articles/${esc(featured.slug)}" data-category="${esc(featured.category)}" data-slug="${esc(featured.slug)}">
+        <span class="af-flag">${featured === readable[0] ? 'Latest' : 'Featured'}</span>
+${featured.heroImage
+  ? `        <span class="af-shot"><img src="${esc(featured.heroThumb)}" alt="${esc(featured.heroAlt)}" width="640" loading="lazy" decoding="async"></span>`
+  // Rendered empty rather than omitted: an article with no picture must still
+  // leave the slot in place, or rotating to one that has a picture would have
+  // nowhere to put it.
+  : `        <span class="af-shot" hidden><img alt="" width="640" loading="lazy" decoding="async"></span>`}
         <span class="af-text">
           <span class="section-label">${esc(metaLine(featured))}</span>
           <h3>${esc(featured.title)}</h3>
@@ -114,8 +219,12 @@ ${featured.heroImage ? `        <span class="af-shot"><img src="${esc(featured.h
       </a>`
     : '';
 
-  const rows = rest.map((a) => `
-        <a class="article-row" href="/articles/${esc(a.slug)}" data-category="${esc(a.category)}">
+  // Every readable article gets a row, including the one in the feature card.
+  // That row ships hidden; when the rotation promotes a different article the
+  // script simply swaps which row is hidden, so nothing is ever listed twice
+  // and nothing has to be built in the browser.
+  const rows = readable.map((a) => `
+        <a class="article-row" href="/articles/${esc(a.slug)}" data-category="${esc(a.category)}" data-slug="${esc(a.slug)}" data-dupe="${a === featured ? '1' : '0'}">
           <span class="ar-meta">${esc(metaLine(a))}</span>
 ${a.heroImage ? `          <span class="ar-shot"><img src="${esc(a.heroThumb)}" alt="${esc(a.heroAlt)}" width="640" loading="lazy" decoding="async"></span>` : '          <span class="ar-shot is-blank" aria-hidden="true"></span>'}
           <span class="ar-body">
@@ -144,10 +253,30 @@ ${stubs.map((a) => `          <li><span>${esc(metaLine(a) || a.category + (a.iss
     : `    <h2 class="section-title">Articles</h2>
     <div class="divider"></div>`;
 
+  // Everything the browser needs to promote a different article, as data
+  // rather than markup — one small blob instead of eight duplicate hero cards.
+  const rotationData = readable.map((a, i) => ({
+    slug: a.slug,
+    title: a.title,
+    summary: a.summary,
+    meta: metaLine(a),
+    cat: a.category,
+    img: a.heroThumb || '',
+    alt: a.heroAlt || '',
+    latest: i === 0,
+  }));
+
+  const rotation = readable.length > 1
+    ? `
+      <script type="application/json" id="csp-rotation">${JSON.stringify(rotationData).replace(/</g, '\\u003c')}</script>
+      <script>${ROTATE_JS}</script>`
+    : '';
+
   return `
   <div class="container">
 ${intro}
 ${featuredCard}
+${rotation}
 ${filters}
       <div class="article-list">${rows}
       </div>
@@ -194,11 +323,20 @@ const ARTICLES_CSS = `
      Say it explicitly instead of relying on the user-agent stylesheet. */
   .article-row[hidden], .article-feature[hidden] { display: none !important; }
 
+  /* The row whose article is currently in the feature card. Hidden by rule
+     rather than by the hidden attribute, because the rotation script runs
+     before these rows are parsed and can only reach them through CSS. */
+  .article-row[data-dupe="1"] { display: none !important; }
+
   /* ── listing thumbnails ── */
   /* Image column first, because .af-shot precedes .af-text in the markup.
      The text needs the wide track — at 15rem it wrapped the headline to four lines. */
   .article-feature.has-shot { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 2rem; align-items: center; }
   .af-shot { display: block; overflow: hidden; border-radius: 2px; background: var(--cream); }
+  /* Same trap as the rows: this display:block beats the browser's [hidden]
+     rule, so rotating to an article with no picture left the previous
+     article's photo on screen beside it. */
+  .af-shot[hidden] { display: none !important; }
   .af-shot img { display: block; width: 100%; height: 11rem; object-fit: cover; }
   .af-text { display: block; min-width: 0; }
 
@@ -271,6 +409,20 @@ const FILTER_JS = `
     const buttons = document.querySelectorAll('.article-filter');
     const rows = document.querySelectorAll('.article-row, .article-feature');
     const empty = document.querySelector('.article-empty');
+
+    // The rotation hid the promoted article's row with a temporary stylesheet,
+    // because that row had not been parsed when it ran. Now that it has, move
+    // that state onto the attributes the filter works with and drop the rule,
+    // so there is one mechanism rather than two fighting over display.
+    if (window.__cspRotated) {
+      rows.forEach(function (row) {
+        if (!row.classList.contains('article-row')) return;
+        row.dataset.dupe = row.dataset.slug === window.__cspRotated ? '1' : '0';
+      });
+      const tmp = document.getElementById('csp-rot');
+      if (tmp) tmp.remove();
+    }
+
     if (!buttons.length) return;
 
     buttons.forEach(function (btn) {
@@ -279,9 +431,13 @@ const FILTER_JS = `
         buttons.forEach(function (b) { b.classList.toggle('is-active', b === btn); });
         let shown = 0;
         rows.forEach(function (row) {
+          // data-dupe marks the row whose article is currently in the feature
+          // card. It stays hidden whatever the filter says, or the rotation
+          // would make that article appear twice.
+          const dupe = row.dataset.dupe === '1';
           const match = want === 'all' || row.dataset.category === want;
-          row.hidden = !match;
-          if (match) shown++;
+          row.hidden = !match || dupe;
+          if (match && !dupe) shown++;
         });
         if (empty) empty.hidden = shown > 0;
       });
