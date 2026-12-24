@@ -700,9 +700,15 @@ export async function render({ root, contentDir, distDir }) {
     ].join('\n'),
     'utf8'
   );
+  const liveSlugs = new Set(readable.map((a) => a.slug));
+  const renamed = readable.flatMap((a) => (a.aliases ?? [])
+    .filter((old) => !liveSlugs.has(old))
+    .map((old) => `/articles/${old}    /articles/${a.slug}    301!`));
   await writeFile(
     path.join(distDir, '_redirects'),
     [
+      '# Renamed articles. First, because the first matching rule wins.',
+      ...renamed,
       '# Serve articles/<slug>.html at the canonical extensionless URL.',
       '/articles/:slug    /articles/:slug.html    200',
       '/landing-page      /landing-page.html      200',

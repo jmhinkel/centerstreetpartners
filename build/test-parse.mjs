@@ -31,6 +31,14 @@ const cases = [
   ['#21 2026-04-03 Ancient Wisdom.docx', 'Legacy Builders', '2026-04-03', 21, 'Ancient Wisdom'],
   ['2026-04-03 #21 Ancient Wisdom.docx', 'Legacy Builders', '2026-04-03', 21, 'Ancient Wisdom'],
 
+  // date at the end
+  ['Straits of Hormuz 4.29.26.docx', "Jay's Articles", '2026-04-29', null, 'Straits of Hormuz'],
+  ['Passing Down 6.18.26.docx', "Jay's Articles", '2026-06-18', null, 'Passing Down'],
+  ['silver_ratios_agriculture 4.8.26.docx', "Jay's Articles", '2026-04-08', null, 'silver ratios agriculture'],
+  ['Gold Outlook - 2026-04-10.docx', 'Gold Report', '2026-04-10', null, 'Gold Outlook'],
+  ['Gold Outlook (4/10/2026).docx', 'Gold Report', '2026-04-10', null, 'Gold Outlook'],
+  ['Silver Hits 4.26.docx', 'Gold Report', null, null, 'Silver Hits 4.26'],
+
   // traps: a year must not be mistaken for an issue number
   ['2026 Outlook.docx', 'Gold Report', null, null, '2026 Outlook'],
   ['1929 And What It Teaches.docx', 'Legacy Builders', null, null, '1929 And What It Teaches'],

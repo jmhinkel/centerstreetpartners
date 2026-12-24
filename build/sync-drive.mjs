@@ -65,6 +65,16 @@ function takeDate(s) {
   return null;
 }
 
+/**
+ * Pull a full date off the end: "Straits of Hormuz 4.29.26". Only complete
+ * dates count, so "Driving Gold in 2026" keeps its year.
+ */
+function takeTrailingDate(s) {
+  const m = /^(.*?)[\s,(–—-]+(\d{4}[-.]\d{1,2}[-.]\d{1,2}|\d{1,2}[-\/.]\d{1,2}[-\/.](?:\d{4}|\d{2}))\)?$/.exec(s);
+  const d = m && takeDate(m[2]);
+  return d && d.rest === '' ? { date: d.date, rest: m[1] } : null;
+}
+
 /** Pull a leading issue number. Handles "#22", "No. 22", "Issue 22", "22 -". */
 function takeIssue(s) {
   let m = /^(?:#|no\.?\s*|issue\s*|vol\.?\s*)(\d{1,3})(?=\D|$)/i.exec(s);
@@ -132,6 +142,11 @@ export function parseFilename(name, category = '') {
     break;
   }
 
+  if (date === null) {
+    const d = takeTrailingDate(rest);
+    if (d) { date = d.date; rest = d.rest; }
+  }
+
   // Again, because the category often sits AFTER the number rather than before
   // it — Brad names his files "49_Legacy Builders - Back to the Future.docx",
   // so stripping only at the start left every headline reading "Legacy
@@ -139,6 +154,38 @@ export function parseFilename(name, category = '') {
   rest = dropCategory(trimSeparators(rest));
 
   return { date, issue, title: trimSeparators(rest) };
+}
+
+const longDate = (iso) => new Date(`${iso}T12:00:00Z`)
+  .toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+
+/**
+ * Title and slug for every file, decided together so clashes are visible.
+ *
+ * Dates are stripped from titles, so "Market Update 4.1.26" and "Market Update
+ * 5.1.26" want the same address and one would overwrite the other. Every file
+ * in a clash gets its date in the slug, rather than just the later one, so the
+ * result does not depend on the order Drive lists them in.
+ */
+export function planArticles(files) {
+  const plan = files.map(({ file, category }) => {
+    const { date: named, issue, title: parsed } = parseFilename(file.name, category);
+    const date = named ?? ((file.modifiedTime ?? file.createdTime ?? '').slice(0, 10) || null);
+    // A name that is only a number or a date leaves no title. Skipping the file
+    // would silently drop an article, so name it after what is known.
+    const title = parsed
+      || (issue !== null ? `${category} #${issue}` : '')
+      || (named ? `${category}, ${longDate(named)}` : '');
+    return { file, category, issue, date, title, slug: slugify(title) };
+  });
+  const disambiguate = (suffix) => {
+    const count = {};
+    plan.forEach((p) => { count[p.slug] = (count[p.slug] ?? 0) + 1; });
+    plan.forEach((p) => { if (p.slug && count[p.slug] > 1) p.slug = slugify(`${p.slug}-${suffix(p)}`); });
+  };
+  disambiguate((p) => p.date);
+  disambiguate((p) => p.file.id.slice(-6));
+  return plan;
 }
 
 function authorise() {
@@ -178,8 +225,8 @@ async function download(drive, file) {
   return Buffer.from((await req).data);
 }
 
-export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFolderId }) {
-  const drive = google.drive({ version: 'v3', auth: authorise() });
+export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFolderId, drive }) {
+  drive ??= google.drive({ version: 'v3', auth: authorise() }); // injectable for tests
   await mkdir(imageDir, { recursive: true });
 
   const top = await listChildren(drive, rootFolderId, `and mimeType = '${FOLDER}'`);
@@ -192,80 +239,90 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
   const seen = [];
   const problems = [];
 
+  // What each Drive file was published as last time, so a renamed file can
+  // leave a redirect behind at its old address.
+  const previous = new Map();
+  for (const entry of await readdir(contentDir, { withFileTypes: true })) {
+    const metaPath = path.join(contentDir, entry.name, 'article.json');
+    if (!entry.isDirectory() || !existsSync(metaPath)) continue;
+    try {
+      const meta = JSON.parse(await readFile(metaPath, 'utf8'));
+      if (meta.source === 'drive') previous.set(meta.driveFileId, meta);
+    } catch { /* unreadable record: nothing to carry over */ }
+  }
+
+  const found = [];
   for (const category of categories) {
     const files = await listChildren(drive, category.id, `and mimeType != '${FOLDER}'`);
+    found.push(...files.map((file) => ({ file, category: category.name })));
+  }
 
-    for (const file of files) {
-      const kind = file.mimeType === GOOGLE_DOC || file.mimeType === DOCX ? 'docx'
-        : file.mimeType === 'application/pdf' ? 'pdf'
-        : null;
+  const kept = new Set();
+  for (const { file, category: categoryName, issue, date, title, slug } of planArticles(found)) {
+    const category = { name: categoryName };
+    const before = previous.get(file.id);
+    const kind = file.mimeType === GOOGLE_DOC || file.mimeType === DOCX ? 'docx'
+      : file.mimeType === 'application/pdf' ? 'pdf'
+      : null;
 
-      if (!kind) {
-        problems.push(`Skipped "${file.name}" in ${category.name}: unsupported type (${file.mimeType})`);
-        continue;
-      }
-
-      const parsed = parseFilename(file.name, category.name);
-      const { date, issue } = parsed;
-      // A file named only by its number ("Legacy Builders 14.docx") leaves no
-      // title behind. Skipping it would silently drop a back issue during a
-      // bulk import, so fall back to the name the site already shows for the
-      // stub issues. Easily corrected later by renaming the file in Drive.
-      const title = parsed.title || (issue !== null ? `${category.name} #${issue}` : '');
-      const slug = slugify(title);
-      if (!slug) { problems.push(`Skipped "${file.name}": could not derive a title`); continue; }
-
-      const dir = path.join(contentDir, slug);
-      await mkdir(dir, { recursive: true });
-
-      let converted;
-      try {
-        const buffer = await download(drive, file);
-        converted = await convertDocument(buffer, kind, { slug, imageDir, imagePublicPath });
-      } catch (err) {
-        problems.push(`Failed to convert "${file.name}": ${err.message}`);
-        continue;
-      }
-
-      // The listing teaser is the first paragraph with actual prose in it.
-      // Not simply the first <p>: these documents open with a masthead line
-      // ("Legacy Builders") and often a byline, so taking paragraph one gave
-      // every article on the site the same two-word summary.
-      const paragraphs = [...converted.html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
-        .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-      const teaser = paragraphs.find(
-        (t) => t.length > 80 && !/^By\s/i.test(t) && t.toLowerCase() !== category.name.toLowerCase(),
-      );
-      const summary = (teaser ?? paragraphs.find((t) => t.length > 0) ?? '').slice(0, 320);
-
-      const record = {
-        slug,
-        title,
-        category: category.name,
-        issue,
-        // Parens are required: mixing ?? and || without them is a SyntaxError.
-        date: date ?? ((file.modifiedTime ?? file.createdTime ?? '').slice(0, 10) || null),
-        author: category.name === "Jay's Articles" ? 'Jay Hinkel' : 'Brad Skiles',
-        summary,
-        tracking: /Tracking #(\d+)/.exec(converted.html)?.[1] ?? null,
-        status: 'published',
-        featured: false,
-        source: 'drive',
-        driveFileId: file.id,
-        driveModified: file.modifiedTime,
-        needsReview: converted.needsReview,
-        warnings: converted.warnings,
-        images: converted.images,
-      };
-
-      await writeFile(path.join(dir, 'article.json'), JSON.stringify(record, null, 2) + '\n', 'utf8');
-      await writeFile(path.join(dir, 'body.html'), converted.html.trim() + '\n', 'utf8');
-
-      seen.push(record);
-      const flag = converted.needsReview ? ' [NEEDS REVIEW]' : '';
-      console.log(`  drive  ${category.name.padEnd(16)} ${title.slice(0, 48).padEnd(48)} ${converted.images} img${flag}`);
-      converted.warnings.forEach((w) => console.log(`         ! ${w}`));
+    if (!kind) {
+      problems.push(`Skipped "${file.name}" in ${category.name}: unsupported type (${file.mimeType})`);
+      continue;
     }
+    if (!slug) { problems.push(`Skipped "${file.name}": could not derive a title`); continue; }
+
+    const dir = path.join(contentDir, slug);
+
+    let converted;
+    try {
+      const buffer = await download(drive, file);
+      converted = await convertDocument(buffer, kind, { slug, imageDir, imagePublicPath });
+    } catch (err) {
+      problems.push(`Failed to convert "${file.name}": ${err.message}`);
+      // Still in Drive, so a failed download must not unpublish it.
+      if (before) kept.add(before.slug);
+      continue;
+    }
+    await mkdir(dir, { recursive: true });
+
+    // The listing teaser is the first paragraph with actual prose in it.
+    // Not simply the first <p>: these documents open with a masthead line
+    // ("Legacy Builders") and often a byline, so taking paragraph one gave
+    // every article on the site the same two-word summary.
+    const paragraphs = [...converted.html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+    const teaser = paragraphs.find(
+      (t) => t.length > 80 && !/^By\s/i.test(t) && t.toLowerCase() !== category.name.toLowerCase(),
+    );
+    const summary = (teaser ?? paragraphs.find((t) => t.length > 0) ?? '').slice(0, 320);
+
+    const record = {
+      slug,
+      title,
+      category: category.name,
+      issue,
+      date,
+      author: category.name === "Jay's Articles" ? 'Jay Hinkel' : 'Brad Skiles',
+      summary,
+      tracking: /Tracking #(\d+)/.exec(converted.html)?.[1] ?? null,
+      status: 'published',
+      featured: false,
+      source: 'drive',
+      driveFileId: file.id,
+      aliases: [...new Set([...(before?.aliases ?? []), before?.slug])].filter((x) => x && x !== slug),
+      driveModified: file.modifiedTime,
+      needsReview: converted.needsReview,
+      warnings: converted.warnings,
+      images: converted.images,
+    };
+
+    await writeFile(path.join(dir, 'article.json'), JSON.stringify(record, null, 2) + '\n', 'utf8');
+    await writeFile(path.join(dir, 'body.html'), converted.html.trim() + '\n', 'utf8');
+
+    seen.push(record);
+    const flag = converted.needsReview ? ' [NEEDS REVIEW]' : '';
+    console.log(`  drive  ${category.name.padEnd(16)} ${title.slice(0, 48).padEnd(48)} ${converted.images} img${flag}`);
+    converted.warnings.forEach((w) => console.log(`         ! ${w}`));
   }
 
   // ---- retire articles that are no longer in Drive ----
@@ -274,7 +331,7 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
   // building into the site forever. Only articles this sync owns are considered
   // — the seeded ones migrated out of the old hardcoded HTML have no
   // `source: 'drive'` and must survive.
-  const live = new Set(seen.map((a) => a.slug));
+  const live = new Set([...seen.map((a) => a.slug), ...kept]);
   const removed = [];
   for (const entry of await readdir(contentDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || live.has(entry.name)) continue;
@@ -288,19 +345,17 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
   }
   removed.forEach((slug) => console.log(`  retired  ${slug} (no longer in Drive/Published)`));
 
-  // Images are named "<slug>-<hash>.<ext>", so a retired or renamed article
-  // leaves its pictures behind. Renaming four articles orphaned 16 files and
-  // nearly 3 MB, all of it still being committed and deployed. Anything whose
-  // name does not belong to a surviving article goes.
-  //
-  // Scoped to articles that still exist rather than to the ones just removed,
-  // so it also clears up after earlier runs that predate this.
-  const slugs = [...live, ...(await readdir(contentDir, { withFileTypes: true }))
-    .filter((e) => e.isDirectory() && existsSync(path.join(contentDir, e.name, 'article.json')))
-    .map((e) => e.name)];
+  // A retired or renamed article leaves its pictures behind. Keep only images an
+  // article still uses, judged by the markup: matching on "<slug>-" fails when
+  // the new slug is a prefix of the old one, as it is when a date is dropped.
+  let bodies = '';
+  for (const entry of await readdir(contentDir)) {
+    const bodyPath = path.join(contentDir, entry, 'body.html');
+    if (existsSync(bodyPath)) bodies += await readFile(bodyPath, 'utf8');
+  }
   const orphans = [];
   for (const file of await readdir(imageDir)) {
-    if (!slugs.some((s) => file.startsWith(`${s}-`))) {
+    if (!bodies.includes(`/${file.replace(/-thumb(\.[a-z0-9]+)$/i, '$1')}`)) {
       await rm(path.join(imageDir, file), { force: true });
       orphans.push(file);
     }
