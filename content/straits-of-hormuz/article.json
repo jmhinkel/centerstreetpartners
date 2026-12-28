@@ -1,6 +1,6 @@
 {
-  "slug": "straits-of-hormuz-4-29-26",
-  "title": "Straits of Hormuz 4.29.26",
+  "slug": "straits-of-hormuz",
+  "title": "Straits of Hormuz",
   "category": "Jay's Articles",
   "issue": null,
   "date": "2026-04-29",
@@ -11,6 +11,9 @@
   "featured": false,
   "source": "drive",
   "driveFileId": "1iy-YOqQiOBBV-zN5dxJhRXvljXLTDR3V",
+  "aliases": [
+    "straits-of-hormuz-4-29-26"
+  ],
   "driveModified": "2026-04-29T18:35:22.000Z",
   "needsReview": false,
   "warnings": [],
