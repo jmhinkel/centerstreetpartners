@@ -156,6 +156,26 @@ export function parseFilename(name, category = '') {
   return { date, issue, title: trimSeparators(rest) };
 }
 
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july',
+  'august', 'september', 'october', 'november', 'december'];
+
+/**
+ * The date printed at the top of a document: "August 14, 2026, #40". It has to
+ * have a line to itself among the first few, so a date mentioned in the opening
+ * sentence is never mistaken for the article's own.
+ */
+export function printedDate(html) {
+  const lines = [...html.matchAll(/<(p|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi)]
+    .map((m) => m[2].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean).slice(0, 6);
+  for (const line of lines) {
+    const m = /^([a-z]+)\.? (\d{1,2}),? (20\d{2})(?:\W*#\s*\d+)?\W*$/i.exec(line);
+    const month = m && m[1].length >= 3 ? MONTHS.findIndex((x) => x.startsWith(m[1].toLowerCase())) + 1 : 0;
+    if (month && m[2] >= 1 && m[2] <= 31) return `${m[3]}-${pad(month)}-${pad(m[2])}`;
+  }
+  return null;
+}
+
 const longDate = (iso) => new Date(`${iso}T12:00:00Z`)
   .toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 
@@ -176,7 +196,7 @@ export function planArticles(files) {
     const title = parsed
       || (issue !== null ? `${category} #${issue}` : '')
       || (named ? `${category}, ${longDate(named)}` : '');
-    return { file, category, issue, date, title, slug: slugify(title) };
+    return { file, category, issue, named, date, title, slug: slugify(title) };
   });
   const disambiguate = (suffix) => {
     const count = {};
@@ -258,7 +278,7 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
   }
 
   const kept = new Set();
-  for (const { file, category: categoryName, issue, date, title, slug } of planArticles(found)) {
+  for (const { file, category: categoryName, issue, named, date, title, slug } of planArticles(found)) {
     const category = { name: categoryName };
     const before = previous.get(file.id);
     const kind = file.mimeType === GOOGLE_DOC || file.mimeType === DOCX ? 'docx'
@@ -301,7 +321,9 @@ export async function syncDrive({ contentDir, imageDir, imagePublicPath, rootFol
       title,
       category: category.name,
       issue,
-      date,
+      // Drive's modified time is only when the file was last saved, which was
+      // up to a month from the date on the article itself.
+      date: named ?? printedDate(converted.html) ?? date,
       author: category.name === "Jay's Articles" ? 'Jay Hinkel' : 'Brad Skiles',
       summary,
       tracking: /Tracking #(\d+)/.exec(converted.html)?.[1] ?? null,

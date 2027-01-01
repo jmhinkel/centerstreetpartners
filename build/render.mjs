@@ -80,6 +80,9 @@ export async function loadArticles(contentDir, imageDir = null) {
     }
     meta.summary = tidy(meta.summary);
 
+    // One migrated record stores its byline as the author, giving "By By Brad".
+    meta.author = (meta.author || '').replace(/^By\s+/i, '');
+
     articles.push(meta);
   }
 
@@ -383,7 +386,27 @@ const ARTICLES_CSS = `
   .article-back { display: inline-block; font-size: 0.68rem; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); text-decoration: none; margin-bottom: 1.5rem; }
   .article-back:hover { color: var(--gold); }
   .article-page h1 { font-family: var(--font-display); font-size: clamp(1.9rem, 4.5vw, 2.9rem); font-weight: 600; color: var(--deep); line-height: 1.18; margin-bottom: 0.75rem; }
-  .article-byline { font-size: 0.78rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); font-weight: 500; margin-bottom: 2.5rem; }
+  .article-byline { font-size: 0.78rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); font-weight: 500; margin-bottom: 1.25rem; }
+
+  .article-share { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  .article-share[data-place="top"] { margin-bottom: 2.5rem; }
+  .article-share[data-place="bottom"] { margin-top: 3rem; padding-top: 1.75rem; border-top: 1px solid var(--border); }
+  .article-share[data-place="bottom"] + .article-next { margin-top: 1.75rem; }
+  .as-label { font-size: 0.68rem; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); margin-right: 0.35rem; }
+  .article-share a, .article-share button {
+    display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; border: 1px solid var(--border); color: var(--muted);
+    font-family: var(--font-body); font-size: 0.7rem; font-weight: 500; line-height: 1;
+    letter-spacing: 0.1em; text-decoration: none; padding: 0.65rem 0.9rem;
+    cursor: pointer; transition: color 0.2s, border-color 0.2s;
+  }
+  .article-share a:hover, .article-share button:hover { border-color: var(--gold); color: var(--gold); }
+  .article-share a:focus-visible, .article-share button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .article-share button[data-share="copy"] { min-width: 6.5rem; }
+  .article-share [hidden] { display: none !important; }
+  .as-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .as-status.is-visible { position: static; width: auto; height: auto; clip-path: none; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
+  @media (pointer: coarse) { .article-share a, .article-share button { min-height: 44px; } }
   .article-content p { font-size: 0.95rem; line-height: 1.9; color: var(--text); margin-bottom: 1.15rem; }
   .article-content h3 { font-family: var(--font-display); font-size: 1.45rem; color: var(--deep); margin: 2.25rem 0 0.85rem; }
   .article-content h4 { font-family: var(--font-display); font-size: 1.15rem; color: var(--deep); margin: 1.75rem 0 0.6rem; }
@@ -440,6 +463,84 @@ const FILTER_JS = `
           if (match && !dupe) shown++;
         });
         if (empty) empty.hidden = shown > 0;
+      });
+    });
+  })();
+</script>`;
+
+/** Articles without share buttons, by Drive file so a rename keeps the setting. */
+const NO_SHARE = new Set([
+  '1MdunupoYx0cvWhLQ45F9-oMxg0VU7AIF', // Passing Down: awaiting compliance check
+]);
+
+/**
+ * Share links for an article page. Plain links rather than the networks' own
+ * widgets, which load scripts that track every reader whether they share or not.
+ * The Share and Copy buttons need JavaScript, so they ship hidden.
+ */
+function shareBar(article, url, place) {
+  if (NO_SHARE.has(article.driveFileId)) return '';
+  const u = encodeURIComponent(url);
+  const t = encodeURIComponent(article.title);
+  const links = [
+    ['linkedin', 'LinkedIn', `https://www.linkedin.com/sharing/share-offsite/?url=${u}`],
+    ['facebook', 'Facebook', `https://www.facebook.com/sharer/sharer.php?u=${u}`],
+    ['x', 'X', `https://x.com/intent/post?url=${u}&text=${t}`],
+    ['email', 'Email', `mailto:?subject=${t}&body=${t}%0A%0A${u}`],
+  ];
+  return `
+    <div class="article-share" role="group" aria-label="Share this article" data-place="${place}" data-url="${esc(url)}" data-title="${esc(article.title)}">
+      <span class="as-label">Share</span>
+      <button type="button" data-share="native" hidden>Share&hellip;</button>
+${links.map(([id, name, href]) => `      <a data-share="${id}" href="${esc(href)}"${id === 'email' ? '' : ' target="_blank" rel="noopener"'} aria-label="Share by ${name}">${name}</a>`).join('\n')}
+      <button type="button" data-share="copy" hidden>Copy link</button>
+      <span class="as-status" role="status"></span>
+    </div>`;
+}
+
+const SHARE_JS = `
+<script>
+  (function () {
+    document.querySelectorAll('.article-share').forEach(function (bar) {
+      const url = bar.dataset.url, title = bar.dataset.title;
+      const native = bar.querySelector('[data-share="native"]');
+      const copy = bar.querySelector('[data-share="copy"]');
+      const status = bar.querySelector('.as-status');
+      const track = function (method) {
+        if (typeof gtag === 'function') {
+          gtag('event', 'share', { method: method, content_type: 'article', item_id: url.split('/').pop(), placement: bar.dataset.place });
+        }
+      };
+
+      bar.querySelectorAll('a').forEach(function (a) {
+        a.addEventListener('click', function () { track(a.dataset.share); });
+      });
+
+      // The phone's own share sheet reaches texts and WhatsApp. Desktop ones
+      // are poor and only duplicate the links, so touch devices only.
+      if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+        native.hidden = false;
+        native.addEventListener('click', function () {
+          navigator.share({ title: title, url: url }).then(function () { track('native'); }, function () {});
+        });
+      }
+
+      copy.hidden = false;
+      let timer;
+      copy.addEventListener('click', async function () {
+        try {
+          await navigator.clipboard.writeText(url);
+          copy.textContent = 'Copied';
+          status.textContent = 'Link copied';
+          track('copy');
+        } catch (e) {
+          // Clipboard blocked: show the address so it can be copied by hand.
+          status.textContent = url;
+          status.classList.add('is-visible');
+          return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(function () { copy.textContent = 'Copy link'; status.textContent = ''; }, 2000);
       });
     });
   })();
@@ -518,15 +619,18 @@ function articlePage({ shell, article, all }) {
     <div class="section-label">${esc(metaLine(article))}</div>
     <h1>${esc(article.title)}</h1>
     <p class="article-byline">By ${esc(article.author)}</p>
+${shareBar(article, url, 'top')}
     <div class="article-content">
 ${article.body}
     </div>
+${shareBar(article, url, 'bottom')}
     <div class="article-next">
       ${prev ? `<a href="/articles/${esc(prev.slug)}">&larr; ${esc(prev.title)}</a>` : '<span></span>'}
       ${next ? `<a href="/articles/${esc(next.slug)}">${esc(next.title)} &rarr;</a>` : '<span></span>'}
     </div>
   </div>
 </section>`);
+  $('body').append(SHARE_JS);
 
   return $.html();
 }

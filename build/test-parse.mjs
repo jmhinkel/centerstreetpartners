@@ -1,4 +1,4 @@
-import { parseFilename } from './sync-drive.mjs';
+import { parseFilename, printedDate } from './sync-drive.mjs';
 
 // [filename, category, expected date, expected issue, expected title]
 const cases = [
@@ -63,5 +63,19 @@ for (const [name, cat, eDate, eIssue, eTitle] of cases) {
     console.log(`      got      date=${got.date} issue=${got.issue} title=${JSON.stringify(got.title)}`);
   }
 }
-console.log(`\n${pass} passed, ${fail} failed, ${cases.length} total`);
+// [document opening, expected date]
+for (const [html, want] of [
+  ['<p><strong>Legacy Builders</strong></p><p>August 14, 2026, #40</p>', '2026-08-14'],
+  ['<h3>Silver Value of a Cow</h3><p>April 8, 2026</p>', '2026-04-08'],
+  ['<p>Sept. 3, 2026</p>', '2026-09-03'],
+  ['<p>On August 14, 2026, gold closed higher.</p>', null],
+  ['<p>August 14, 2026 was a hard day for markets.</p>', null],
+  ['<p>Date</p><p>No date here</p>', null],
+]) {
+  const got = printedDate(html);
+  if (got === want) pass += 1;
+  else { fail += 1; console.log(`FAIL  ${html}\n      expected ${want}, got ${got}`); }
+}
+
+console.log(`\n${pass} passed, ${fail} failed, ${pass + fail} total`);
 process.exit(fail ? 1 : 0);
