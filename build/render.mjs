@@ -393,20 +393,34 @@ const ARTICLES_CSS = `
   .article-share[data-place="bottom"] { margin-top: 3rem; padding-top: 1.75rem; border-top: 1px solid var(--border); }
   .article-share[data-place="bottom"] + .article-next { margin-top: 1.75rem; }
   .as-label { font-size: 0.68rem; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); margin-right: 0.35rem; }
-  .article-share a, .article-share button {
+  .article-share a, .article-share button, .article-share summary {
     display: inline-flex; align-items: center; justify-content: center;
     background: transparent; border: 1px solid var(--border); color: var(--muted);
     font-family: var(--font-body); font-size: 0.7rem; font-weight: 500; line-height: 1;
     letter-spacing: 0.1em; text-decoration: none; padding: 0.65rem 0.9rem;
     cursor: pointer; transition: color 0.2s, border-color 0.2s;
   }
-  .article-share a:hover, .article-share button:hover { border-color: var(--gold); color: var(--gold); }
-  .article-share a:focus-visible, .article-share button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .article-share a:hover, .article-share button:hover, .article-share summary:hover, .as-mail[open] summary { border-color: var(--gold); color: var(--gold); }
+  .article-share a:focus-visible, .article-share button:focus-visible, .article-share summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
   .article-share button[data-share="copy"] { min-width: 6.5rem; }
   .article-share [hidden] { display: none !important; }
   .as-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .as-status.is-visible { position: static; width: auto; height: auto; clip-path: none; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
-  @media (pointer: coarse) { .article-share a, .article-share button { min-height: 44px; } }
+  .as-mail { position: relative; }
+  .article-share summary { list-style: none; }
+  .article-share summary::-webkit-details-marker { display: none; }
+  .as-menu {
+    position: absolute; top: calc(100% + 0.35rem); left: 0; z-index: 20; min-width: 10rem;
+    background: var(--warm-white); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(28,22,18,0.14);
+  }
+  .article-share .as-menu a { display: block; border: 0; padding: 0.8rem 1rem; white-space: nowrap; }
+  .article-share .as-menu a:hover { background: var(--cream); }
+  .article-share .as-mailto { display: none; }
+  @media (pointer: coarse) {
+    .article-share a, .article-share button { min-height: 44px; }
+    .article-share .as-mailto { display: inline-flex; }
+    .article-share .as-mail { display: none; }
+  }
   .article-content p { font-size: 0.95rem; line-height: 1.9; color: var(--text); margin-bottom: 1.15rem; }
   .article-content h3 { font-family: var(--font-display); font-size: 1.45rem; color: var(--deep); margin: 2.25rem 0 0.85rem; }
   .article-content h4 { font-family: var(--font-display); font-size: 1.15rem; color: var(--deep); margin: 1.75rem 0 0.6rem; }
@@ -486,13 +500,31 @@ function shareBar(article, url, place) {
     ['linkedin', 'LinkedIn', `https://www.linkedin.com/sharing/share-offsite/?url=${u}`],
     ['facebook', 'Facebook', `https://www.facebook.com/sharer/sharer.php?u=${u}`],
     ['x', 'X', `https://x.com/intent/post?url=${u}&text=${t}`],
-    ['email', 'Email', `mailto:?subject=${t}&body=${t}%0A%0A${u}`],
+  ];
+  // A mailto link does nothing on a computer with no mail program set up, which
+  // is most people who read email in a browser. They get a menu instead; phones
+  // keep the plain link, which opens their mail app.
+  const body = `${t}%0A%0A${u}`;
+  const mailto = `mailto:?subject=${t}&body=${body}`;
+  const mail = [
+    ['gmail', 'Gmail', `https://mail.google.com/mail/?view=cm&fs=1&su=${t}&body=${body}`],
+    ['outlook', 'Outlook.com', `https://outlook.live.com/mail/0/deeplink/compose?subject=${t}&body=${body}`],
+    ['outlook-work', 'Outlook (work)', `https://outlook.office.com/mail/deeplink/compose?subject=${t}&body=${body}`],
+    ['yahoo', 'Yahoo Mail', `https://compose.mail.yahoo.com/?subject=${t}&body=${body}`],
+    ['app', 'Email app', mailto],
   ];
   return `
     <div class="article-share" role="group" aria-label="Share this article" data-place="${place}" data-url="${esc(url)}" data-title="${esc(article.title)}">
       <span class="as-label">Share</span>
       <button type="button" data-share="native" hidden>Share&hellip;</button>
-${links.map(([id, name, href]) => `      <a data-share="${id}" href="${esc(href)}"${id === 'email' ? '' : ' target="_blank" rel="noopener"'} aria-label="Share by ${name}">${name}</a>`).join('\n')}
+${links.map(([id, name, href]) => `      <a data-share="${id}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="Share by ${name}">${name}</a>`).join('\n')}
+      <a class="as-mailto" data-share="email" href="${esc(mailto)}" aria-label="Share by Email">Email</a>
+      <details class="as-mail">
+        <summary aria-label="Share by Email">Email</summary>
+        <div class="as-menu">
+${mail.map(([id, name, href]) => `          <a data-share="email-${id}" href="${esc(href)}"${id === 'app' ? '' : ' target="_blank" rel="noopener"'}>${name}</a>`).join('\n')}
+        </div>
+      </details>
       <button type="button" data-share="copy" hidden>Copy link</button>
       <span class="as-status" role="status"></span>
     </div>`;
@@ -514,6 +546,14 @@ const SHARE_JS = `
 
       bar.querySelectorAll('a').forEach(function (a) {
         a.addEventListener('click', function () { track(a.dataset.share); });
+      });
+
+      const menu = bar.querySelector('.as-mail');
+      document.addEventListener('click', function (e) {
+        if (!menu.contains(e.target) || e.target.closest('.as-menu a')) menu.open = false;
+      });
+      menu.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); }
       });
 
       // The phone's own share sheet reaches texts and WhatsApp. Desktop ones
